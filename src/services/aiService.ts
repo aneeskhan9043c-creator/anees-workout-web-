@@ -49,6 +49,7 @@ export async function callGeminiAI(prompt: string, systemPrompt: string = "", im
   const apiKey = localStorage.getItem('anees_gemini_key');
   if (!apiKey) throw new Error("Google Gemini API key not found. Please activate in settings.");
   
+  const contents: any[] = [];
   const parts: any[] = [];
   
   if (imageBase64) {
@@ -62,17 +63,19 @@ export async function callGeminiAI(prompt: string, systemPrompt: string = "", im
   
   parts.push({ text: prompt });
 
+  contents.push({
+    role: "user",
+    parts: parts
+  });
+
   const body = {
     system_instruction: {
       parts: [{ text: systemPrompt }]
     },
-    contents: [{
-      role: "user",
-      parts: parts
-    }],
+    contents,
     generationConfig: {
-      temperature: 0.9,
-      maxOutputTokens: 2000,
+      temperature: 0.8,
+      maxOutputTokens: 2048,
     }
   };
 
@@ -86,34 +89,59 @@ export async function callGeminiAI(prompt: string, systemPrompt: string = "", im
   );
 
   const data = await response.json();
-  
-  if (data.error) {
-    throw new Error(data.error.message);
-  }
-  
-  if (!data.candidates?.[0]?.content?.parts?.[0]?.text) {
-    throw new Error("No response from Gemini. The AI might be saturated.");
-  }
+  if (data.error) throw new Error(data.error.message);
+  if (!data.candidates?.[0]?.content?.parts?.[0]?.text) throw new Error("Neuro-link synchronization failed (Empty response).");
   
   return data.candidates[0].content.parts[0].text;
 }
 
 export async function askAI(messages: any[], contextStr: string, isGogginsMode: boolean, wordLimit: number | 'No limit') {
-  const systemInstruction = getSystemPrompt(isGogginsMode, wordLimit);
+  const apiKey = localStorage.getItem('anees_gemini_key');
+  if (!apiKey) throw new Error("Gemini API key missing.");
 
-  // Convert messages to a single prompt string for the simplified callGeminiAI wrapper or handle roles
-  // For chat, we can do a more complex conversion but the user asked for this structure:
-  const lastMsg = messages[messages.length - 1];
-  const history = messages.slice(0, -1).map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.parts[0].text}`).join('\n');
-  const fullPrompt = `[HISTORY]\n${history}\n\n[CONTEXT: ${contextStr}]\n\nUSER: ${lastMsg.parts[0].text}`;
+  const systemInstruction = getSystemPrompt(isGogginsMode, wordLimit);
+  
+  // Native multi-turn chat format for Gemini
+  const contents = messages.map(m => ({
+    role: m.role === 'model' ? 'model' : 'user',
+    parts: [{ text: m.parts[0].text }]
+  }));
+
+  // Inject context into the last user message for maximum potency
+  if (contents.length > 0 && contents[contents.length - 1].role === 'user') {
+    contents[contents.length - 1].parts[0].text = `[REAL-TIME CONTEXT: ${contextStr}]\n\n${contents[contents.length - 1].parts[0].text}`;
+  }
+
+  const body = {
+    system_instruction: {
+      parts: [{ text: systemInstruction }]
+    },
+    contents,
+    generationConfig: {
+      temperature: 0.85,
+      maxOutputTokens: 1024,
+    }
+  };
 
   try {
-    const text = await callGeminiAI(fullPrompt, systemInstruction);
-    return { text, sources: [] };
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }
+    );
+
+    const data = await response.json();
+    if (data.error) throw new Error(data.error.message);
+    
+    return { 
+      text: data.candidates[0].content.parts[0].text,
+      sources: [] 
+    };
   } catch (err: any) {
     console.error(err);
-    return {
-      text: `[SYSTEM ERROR: ${err.message}]\n\nAnees, the link is broken but your mission isn't. Stay focused.`
-    };
+    throw err;
   }
 }
